@@ -1,0 +1,208 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace GameCore.Security.Tests
+{
+    public sealed class GameCoreSecurityTests
+    {
+        [Test]
+        public void ProtectedTypes_ArithmeticAndTamperDetection_WorkCleanly()
+        {
+            ProtectedInt gold = 500;
+            gold += 250;
+            gold -= 100;
+            Assert.AreEqual(650, (int)gold);
+            gold.RandomizeKey();
+            Assert.AreEqual(650, (int)gold);
+
+            ProtectedFloat hp = 100.5f;
+            hp = hp - 25.25f;
+            Assert.AreEqual(75.25f, (float)hp, 0.001f);
+
+            ProtectedLong score = 10_000_000_000L;
+            score += 500L;
+            Assert.AreEqual(10_000_000_500L, (long)score);
+
+            // Simulate GameGuardian tampering directly with the shadow field
+            int detected = 0;
+            Action<SecurityViolationInfo> handler = info =>
+            {
+                if (info.Type == SecurityViolationType.MemoryTampered)
+                    detected++;
+            };
+            SecurityEvents.OnViolationDetected += handler;
+            try
+            {
+                object boxed = gold;
+                typeof(ProtectedInt).GetField("_fakeValue", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .SetValue(boxed, 999999);
+                var tampered = (ProtectedInt)boxed;
+
+                // Reading .Value returns the true XOR-protected value AND raises tamper event
+                Assert.AreEqual(650, tampered.Value);
+                Assert.AreEqual(1, detected);
+            }
+            finally
+            {
+                SecurityEvents.OnViolationDetected -= handler;
+            }
+        }
+
+        [Test]
+        public void EncryptedBundleCrypto_DestroysUnityFsMagic_AndRoundTripsWithRandomSeekStream()
+        {
+            const string key = "TestMasterKey_32Bytes_StrongSecret!!";
+
+            // Build a 20 KB synthetic bundle starting with standard UnityFS header (spans multiple 4096B keystream blocks)
+            var plain = new byte[20 * 1024 + 137];
+            byte[] unityFs = Encoding.ASCII.GetBytes("UnityFS\0");
+            Buffer.BlockCopy(unityFs, 0, plain, 0, unityFs.Length);
+            for (int i = unityFs.Length; i < plain.Length; i++)
+                plain[i] = (byte)((i * 73 + 19) & 0xFF);
+
+            byte[] encrypted = EncryptedBundleCrypto.EncryptBytes(plain, key);
+            Assert.IsTrue(EncryptedBundleCrypto.IsEncryptedHeader(encrypted));
+            Assert.AreEqual(plain.Length + EncryptedBundleCrypto.HeaderLength, encrypted.Length);
+
+            // Verify "UnityFS" magic is destroyed so AssetRipper cannot recognize it
+            string encryptedAscii = Encoding.ASCII.GetString(encrypted, 0, 64);
+            Assert.IsFalse(encryptedAscii.Contains("UnityFS"));
+
+            // Idempotent check (re-encrypting doesn't double wrap)
+            Assert.AreSame(encrypted, EncryptedBundleCrypto.EncryptBytes(encrypted, key));
+
+            // Full DecryptBytes round-trip
+            byte[] decrypted = EncryptedBundleCrypto.DecryptBytes(encrypted, key);
+            Assert.AreEqual(plain, decrypted);
+
+            // Seekable EncryptedBundleStream test (sequential + random seeks across 4096B boundaries)
+            using (var ms = new MemoryStream(encrypted, writable: false))
+            using (var stream = new EncryptedBundleStream(ms, key))
+            {
+                Assert.IsTrue(stream.IsEncrypted);
+                Assert.AreEqual(plain.Length, stream.Length);
+
+                // Read first 8 bytes -> "UnityFS\0"
+                var head = new byte[8];
+                Assert.AreEqual(8, stream.Read(head, 0, 8));
+                Assert.AreEqual("UnityFS\0", Encoding.ASCII.GetString(head));
+
+                // Random seek into middle across 4096B boundary
+                int seekPos = 12345;
+                stream.Seek(seekPos, SeekOrigin.Begin);
+                var slice = new byte[512];
+                Assert.AreEqual(512, stream.Read(slice, 0, 512));
+                for (int i = 0; i < 512; i++)
+                    Assert.AreEqual(plain[seekPos + i], slice[i]);
+
+                // Seek from End
+                stream.Seek(-32, SeekOrigin.End);
+                var tail = new byte[32];
+                Assert.AreEqual(32, stream.Read(tail, 0, 32));
+                for (int i = 0; i < 32; i++)
+                    Assert.AreEqual(plain[plain.Length - 32 + i], tail[i]);
+            }
+
+            // Transparent passthrough for unencrypted UnityFS stream
+            using (var plainMs = new MemoryStream(plain, writable: false))
+            using (var passStream = new EncryptedBundleStream(plainMs, key))
+            {
+                Assert.IsFalse(passStream.IsEncrypted);
+                Assert.AreEqual(plain.Length, passStream.Length);
+                var head = new byte[8];
+                Assert.AreEqual(8, passStream.Read(head, 0, 8));
+                Assert.AreEqual("UnityFS\0", Encoding.ASCII.GetString(head));
+            }
+        }
+
+        [Test]
+        public void AppIntegrityGuard_ValidatesExpectedPackageName()
+        {
+            var cfg = ScriptableObject.CreateInstance<GameCoreSecurityConfigSO>();
+            try
+            {
+                cfg.EnforcePackageGuard = true;
+                cfg.ExpectedPackageName = Application.identifier;
+                Assert.IsTrue(AppIntegrityGuard.IsPackageValid(cfg));
+
+                cfg.ExpectedPackageName = "com.fake.cloner.app";
+                Assert.IsFalse(AppIntegrityGuard.IsPackageValid(cfg));
+
+                // Also verify Compiled Package Vault works when plaintext config is empty!
+                cfg.ExpectedPackageName = string.Empty;
+                string prevCompiled = GameCoreSecurityConfigSO.ResolveCompiledPackageName();
+                try
+                {
+                    GameCoreSecurityConfigSO.RegisterCompiledPackageNameProvider(() => Application.identifier);
+                    Assert.IsTrue(AppIntegrityGuard.IsPackageValid(cfg));
+
+                    GameCoreSecurityConfigSO.RegisterCompiledPackageNameProvider(() => "com.other.cloned.app");
+                    Assert.IsFalse(AppIntegrityGuard.IsPackageValid(cfg));
+                }
+                finally
+                {
+                    GameCoreSecurityConfigSO.RegisterCompiledPackageNameProvider(
+                        string.IsNullOrEmpty(prevCompiled) ? null : () => prevCompiled);
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(cfg);
+            }
+        }
+
+        [Test]
+        public void EncryptedBundleCache_CommitsStreamsAndClearsEncryptedFiles()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), $"gc_bundle_cache_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                const string uri = "https://cdn.example.com/aa/Android/encrypted_assets_abc123.bundle";
+                const string hash = "abc123";
+                const string key = "CacheTestKey_Strong_32Bytes!!";
+
+                Assert.IsFalse(EncryptedBundleCache.TryGetCachedFile(uri, out string cachePath, hash, tempRoot));
+
+                // Write encrypted bundle to temp file and commit atomically
+                byte[] plain = Encoding.UTF8.GetBytes("UnityFS_SyntheticBundlePayload_ForCacheTest_1234567890");
+                byte[] encrypted = EncryptedBundleCrypto.EncryptBytes(plain, key);
+
+                string tmpPath = cachePath + ".tmp";
+                Directory.CreateDirectory(Path.GetDirectoryName(tmpPath));
+                File.WriteAllBytes(tmpPath, encrypted);
+
+                Assert.IsTrue(EncryptedBundleCache.CommitTempFile(tmpPath, cachePath));
+                Assert.IsTrue(EncryptedBundleCache.TryGetCachedFile(uri, out string resolvedPath, hash, tempRoot));
+                Assert.AreEqual(cachePath, resolvedPath);
+                Assert.GreaterOrEqual(EncryptedBundleCache.GetCacheSizeBytes(tempRoot), encrypted.Length);
+
+                // Verify on-disk cached file is STILL GCSB-encrypted (AssetRipper cannot open it!)
+                byte[] onDisk = File.ReadAllBytes(resolvedPath);
+                Assert.IsTrue(EncryptedBundleCrypto.IsEncryptedHeader(onDisk));
+
+                // Verify stream decryption directly from cached file matches original plaintext
+                using (var fs = new FileStream(resolvedPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var dec = new EncryptedBundleStream(fs, key))
+                {
+                    var buf = new byte[plain.Length];
+                    Assert.AreEqual(plain.Length, dec.Read(buf, 0, buf.Length));
+                    Assert.AreEqual(plain, buf);
+                }
+
+                // Clear cache
+                EncryptedBundleCache.ClearCache(tempRoot);
+                Assert.AreEqual(0L, EncryptedBundleCache.GetCacheSizeBytes(tempRoot));
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+}

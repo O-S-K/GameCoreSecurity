@@ -1,0 +1,12 @@
+{
+  "name": "com.gamecore.security",
+  "version": "1.0.0",
+  "displayName": "GameCore Security",
+  "description": "Standalone security extension package for GameCore Framework: Memory Anti-Cheat (ProtectedInt/Float/Long), Encrypted Addressables Bundles (anti-AssetRipper), App Package Integrity Guard, and 1-Click Security Setup & Obfuz Whitelist Wizard.",
+  "unity": "2022.3",
+  "license": "MIT",
+  "dependencies": {
+    "com.gamecore.framework": "1.0.0",
+    "com.unity.addressables": "2.0.0"
+  }
+}

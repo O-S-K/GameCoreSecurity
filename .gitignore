@@ -1,0 +1,15 @@
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.user
+*.suo
+*.sln
+*.csproj
+.vs/
+.idea/
+.vscode/
+Library/
+Temp/
+Logs/
+UserSettings/
