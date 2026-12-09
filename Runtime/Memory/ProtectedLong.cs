@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace GameCore.Security
 {
@@ -51,6 +52,7 @@ namespace GameCore.Security
             Value = current;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static long NextKey()
         {
             unchecked

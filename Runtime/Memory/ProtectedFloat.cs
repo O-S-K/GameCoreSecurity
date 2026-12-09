@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace GameCore.Security
 {
@@ -52,9 +54,30 @@ namespace GameCore.Security
             Value = current;
         }
 
-        private static int FloatToIntBits(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
-        private static float IntBitsToFloat(int bits) => BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
+        [StructLayout(LayoutKind.Explicit)]
+        private struct FloatIntUnion
+        {
+            [FieldOffset(0)] public float FloatValue;
+            [FieldOffset(0)] public int IntValue;
+        }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int FloatToIntBits(float value)
+        {
+            var u = default(FloatIntUnion);
+            u.FloatValue = value;
+            return u.IntValue;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float IntBitsToFloat(int bits)
+        {
+            var u = default(FloatIntUnion);
+            u.IntValue = bits;
+            return u.FloatValue;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int NextKey()
         {
             unchecked

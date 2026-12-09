@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -42,8 +43,8 @@ namespace GameCore.Security
             Buffer.BlockCopy(Magic, 0, output, 0, Magic.Length);
             Buffer.BlockCopy(salt, 0, output, Magic.Length, SaltLength);
 
-            for (int i = 0; i < plainBytes.Length; i++)
-                output[HeaderLength + i] = (byte)(plainBytes[i] ^ KeyByteAt(keystream, i));
+            Buffer.BlockCopy(plainBytes, 0, output, HeaderLength, plainBytes.Length);
+            TransformInPlace(output, HeaderLength, plainBytes.Length, keystream, 0L);
 
             return output;
         }
@@ -63,8 +64,8 @@ namespace GameCore.Security
 
             int payloadLen = encryptedBytes.Length - HeaderLength;
             var plain = new byte[payloadLen];
-            for (int i = 0; i < payloadLen; i++)
-                plain[i] = (byte)(encryptedBytes[HeaderLength + i] ^ KeyByteAt(keystream, i));
+            Buffer.BlockCopy(encryptedBytes, HeaderLength, plain, 0, payloadLen);
+            TransformInPlace(plain, 0, payloadLen, keystream, 0L);
 
             return plain;
         }
@@ -119,6 +120,44 @@ namespace GameCore.Security
             int idx = (int)(payloadOffset & (KeystreamTableSize - 1));
             byte shiftMix = (byte)((payloadOffset >> 12) * 31);
             return (byte)(table[idx] ^ shiftMix);
+        }
+
+        /// <summary>
+        /// High-throughput page-hoisted 64-bit SIMD-friendly XOR transform via MemoryMarshal.Cast&lt;byte, ulong&gt;
+        /// (XORs 8 bytes per CPU instruction with zero unsafe code).
+        /// Bit-for-bit identical to KeyByteAt(table, payloadOffset + i).
+        /// </summary>
+        internal static void TransformInPlace(byte[] buffer, int bufferOffset, int count, byte[] table, long payloadOffset)
+        {
+            int remaining = count;
+            int dst = bufferOffset;
+            long pos = payloadOffset;
+
+            while (remaining > 0)
+            {
+                int pageOffset = (int)(pos & (KeystreamTableSize - 1));
+                int chunk = Math.Min(remaining, KeystreamTableSize - pageOffset);
+                byte shiftMix = (byte)((pos >> 12) * 31);
+
+                int i = 0;
+                if (chunk >= 8)
+                {
+                    ulong mix8 = shiftMix * 0x0101010101010101UL;
+                    var dstU64 = MemoryMarshal.Cast<byte, ulong>(buffer.AsSpan(dst, chunk));
+                    var tblU64 = MemoryMarshal.Cast<byte, ulong>(table.AsSpan(pageOffset, chunk));
+                    int len64 = dstU64.Length;
+                    for (int j = 0; j < len64; j++)
+                        dstU64[j] ^= tblU64[j] ^ mix8;
+                    i = len64 << 3;
+                }
+
+                for (; i < chunk; i++)
+                    buffer[dst + i] ^= (byte)(table[pageOffset + i] ^ shiftMix);
+
+                dst += chunk;
+                pos += chunk;
+                remaining -= chunk;
+            }
         }
     }
 
@@ -194,8 +233,7 @@ namespace GameCore.Security
             int actualRead = _inner.Read(buffer, offset, toRead);
             if (_isEncrypted && actualRead > 0)
             {
-                for (int i = 0; i < actualRead; i++)
-                    buffer[offset + i] ^= EncryptedBundleCrypto.KeyByteAt(_keystream, _position + i);
+                EncryptedBundleCrypto.TransformInPlace(buffer, offset, actualRead, _keystream, _position);
             }
 
             _position += actualRead;
