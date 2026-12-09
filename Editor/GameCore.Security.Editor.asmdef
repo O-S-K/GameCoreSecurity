@@ -4,6 +4,7 @@
   "references": [
     "GameCore.Core",
     "GameCore.Modules",
+    "GameCore.Editor",
     "GameCore.Security",
     "Unity.Addressables",
     "Unity.Addressables.Editor",
