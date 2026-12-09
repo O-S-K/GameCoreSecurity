@@ -123,10 +123,18 @@ namespace GameCore.Security.Editor
             if (scenes.Length == 0)
                 return Fail("No enabled scenes found in Build Settings (File -> Build Profiles / Build Settings).");
 
-            // 1. Enforce Release hardening settings (IL2CPP + ARM64 on Android + Stripping >= Medium)
+            // 1. Enforce Release hardening settings (IL2CPP + ARM64 on Android + Stripping >= Medium + strip GAMECORE_DEBUG)
             PlayerSettings.SetScriptingBackend(namedTarget, ScriptingImplementation.IL2CPP);
             if (PlayerSettings.GetManagedStrippingLevel(namedTarget) < ManagedStrippingLevel.Medium)
                 PlayerSettings.SetManagedStrippingLevel(namedTarget, ManagedStrippingLevel.Medium);
+
+            PlayerSettings.GetScriptingDefineSymbols(namedTarget, out string[] currentDefines);
+            if (currentDefines != null && currentDefines.Contains("GAMECORE_DEBUG", StringComparer.Ordinal))
+            {
+                var stripped = currentDefines.Where(d => !string.Equals(d, "GAMECORE_DEBUG", StringComparison.Ordinal)).ToArray();
+                PlayerSettings.SetScriptingDefineSymbols(namedTarget, stripped);
+                Debug.Log("[GameCore.Security] Stripped 'GAMECORE_DEBUG' define automatically for Release build.");
+            }
 
             if (target == BuildTarget.Android)
             {
@@ -134,10 +142,9 @@ namespace GameCore.Security.Editor
                 EditorUserBuildSettings.buildAppBundle = buildAndroidAppBundle;
             }
 
-            // 2. Ensure Key Vault, Encrypted Addressables, and link.xml exist (NEVER rotate keys automatically!)
+            // 2. Ensure Key Vault, Encrypted Addressables, and Obfuz VM + Bootstrap exist BEFORE syncing symbol rules & link.xml!
             GameCoreSecurityWindow.SetupOrUpdateSecurityConfig(forceRegenerateKey: false);
             GameCoreSecurityWindow.EnableEncryptedAddressables();
-            SyncLinkXml();
 
             // 3. Enable Obfuz & verify EncryptionVM + Bootstrap exist
             if (ObfuzBridge.IsObfuzInstalled)
@@ -145,7 +152,27 @@ namespace GameCore.Security.Editor
                 if (!ObfuzBridge.HasGeneratedVm || !ObfuzBridge.HasSecretKeyFile || !ObfuzBridge.HasBootstrapScript)
                     ObfuzBridge.ConfigureAndGenerateAll(assembliesToObfuscate, forceRegenerateSecrets: false);
                 else
+                {
+                    ObfuzBridge.EnsureObfuzBootstrapScript();
                     ObfuzBridge.SetObfuzEnabled(true);
+                }
+            }
+
+            // 3.5. Sync IL2CPP link.xml + Obfuz Symbol-Rename Rules (after Obfuz assemblies list is finalized!)
+            SyncLinkXml();
+
+            // 3.8. Automated Pre-Build Safety Audit — abort immediately if ANY hard blocker would crash the device build!
+            var audit = SecurityPreBuildAuditor.RunAudit(forReleaseBuild: true);
+            if (audit.HasBlockers)
+            {
+                string blockers = string.Join("\n  - ", audit.Findings
+                    .Where(f => f.Severity == SecurityAuditSeverity.Error)
+                    .Select(f => $"[{f.Code}] {f.Title}: {f.Detail}"));
+                return Fail($"Pre-Build Safety Audit blocked Release build ({audit.ErrorCount} error(s)):\n  - {blockers}");
+            }
+            if (audit.WarningCount > 0)
+            {
+                Debug.LogWarning($"[GameCore.Security] Pre-Build Safety Audit passed with {audit.WarningCount} warning(s). Open 'GameCore -> Security -> Setup & Build Wizard' to review.");
             }
 
             // 4. Build Encrypted Addressables (GCSB)

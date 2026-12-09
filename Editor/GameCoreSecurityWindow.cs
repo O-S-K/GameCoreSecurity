@@ -27,7 +27,7 @@ namespace GameCore.Security.Editor
     /// </summary>
     public sealed class GameCoreSecurityWindow : EditorWindow
     {
-        private const string ConfigAssetPath = "Assets/Resources/GameCoreSecurityConfig.asset";
+        public const string ConfigAssetPath = "Assets/Resources/GameCoreSecurityConfig.asset";
         private const string KeyVaultScriptPath = "Assets/Generated/GameCoreSecurityKeyVault.cs";
         private const string EncryptedBuilderAssetPath = "Assets/AddressableAssetsData/DataBuilders/EncryptedBuildScriptPacked.asset";
         private const string EncryptedGroupName = "Encrypted_GameAssets";
@@ -39,6 +39,7 @@ namespace GameCore.Security.Editor
         private bool _devBuildAddressables;
         private string _obfuzAssembliesCsv = string.Empty;
         private bool _assembliesInitialized;
+        private SecurityAuditReport _lastAuditReport;
 
         [MenuItem("GameCore/Security/Setup & Build Wizard (1-Click)", false, 20)]
         [MenuItem("GameCore/Security Setup (1-Click)", false, 20)]
@@ -105,6 +106,9 @@ namespace GameCore.Security.Editor
 
             EditorGUILayout.Space(10f);
             DrawReleaseChecklist();
+
+            EditorGUILayout.Space(10f);
+            DrawPreBuildSafetyAuditSection();
 
             EditorGUILayout.Space(8f);
             EditorGUILayout.EndScrollView();
@@ -346,6 +350,77 @@ namespace GameCore.Security.Editor
                     Debug.LogWarning($"[GameCore.Security] Assets inside Resources/ cannot be encrypted by Addressables ({leakedResources.Count} found):\n  - {preview}\nMove them out of Resources/ and into 'Encrypted_GameAssets'!");
                 },
                 "Show List");
+
+            PlayerSettings.GetScriptingDefineSymbols(namedTarget, out string[] defines);
+            bool hasDebugDefine = defines != null && defines.Contains("GAMECORE_DEBUG", StringComparer.Ordinal);
+            DrawCheckRow(
+                "GAMECORE_DEBUG scripting define is stripped (no in-game Cheats/Console in Release)",
+                !hasDebugDefine,
+                () =>
+                {
+                    var cleaned = (defines ?? Array.Empty<string>()).Where(d => !string.Equals(d, "GAMECORE_DEBUG", StringComparison.Ordinal)).ToArray();
+                    PlayerSettings.SetScriptingDefineSymbols(namedTarget, cleaned);
+                },
+                "Strip");
+        }
+
+        private void DrawPreBuildSafetyAuditSection()
+        {
+            EditorGUILayout.LabelField("5. Pre-Build Obfuz & IL2CPP Safety Audit", EditorStyles.boldLabel);
+            using (new EditorGUILayout.VerticalScope("box"))
+            {
+                EditorGUILayout.LabelField(
+                    "Catches device-breaking Obfuz/IL2CPP landmines BEFORE building (Bootstrap [ObfuzIgnore], Addressables Provider rename, link.xml DI constructors, string Invoke/SendMessage traps, plaintext Scene keys).",
+                    EditorStyles.wordWrappedMiniLabel);
+
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button("Run Pre-Build Safety Audit", GUILayout.Height(26f)))
+                        _lastAuditReport = SecurityPreBuildAuditor.RunAudit(forReleaseBuild: true);
+
+                    if (GUILayout.Button("1-Click Auto-Fix Blockers", GUILayout.Height(26f), GUILayout.Width(180f)))
+                    {
+                        SecurityPreBuildAuditor.AutoFixSafeIssues();
+                        _lastAuditReport = SecurityPreBuildAuditor.RunAudit(forReleaseBuild: true);
+                    }
+                }
+
+                if (_lastAuditReport == null) return;
+
+                EditorGUILayout.Space(4f);
+                EditorGUILayout.LabelField(
+                    $"Result: {_lastAuditReport.ErrorCount} Blocker(s) | {_lastAuditReport.WarningCount} Warning(s)",
+                    EditorStyles.boldLabel);
+
+                for (int i = 0; i < _lastAuditReport.Findings.Count; i++)
+                {
+                    var f = _lastAuditReport.Findings[i];
+                    using (new EditorGUILayout.VerticalScope("box"))
+                    {
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            var prev = GUI.contentColor;
+                            GUI.contentColor = f.Severity == SecurityAuditSeverity.Error
+                                ? new Color(1f, 0.40f, 0.40f)
+                                : (f.Severity == SecurityAuditSeverity.Warning ? new Color(1f, 0.78f, 0.30f) : new Color(0.35f, 0.90f, 0.45f));
+                            string badge = f.Severity == SecurityAuditSeverity.Error ? "[ERR]" : (f.Severity == SecurityAuditSeverity.Warning ? "[WARN]" : "[OK]");
+                            EditorGUILayout.LabelField(badge, EditorStyles.boldLabel, GUILayout.Width(48f));
+                            GUI.contentColor = prev;
+
+                            EditorGUILayout.LabelField(f.Title, EditorStyles.boldLabel);
+                            if (!string.IsNullOrEmpty(f.FilePath) && File.Exists(f.FilePath) && GUILayout.Button("Open", GUILayout.Width(54f)))
+                            {
+                                var asset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(f.FilePath);
+                                if (asset != null) AssetDatabase.OpenAsset(asset, Mathf.Max(1, f.LineNumber));
+                                else UnityEditorInternal.InternalEditorUtility.OpenFileAtLineExternal(Path.GetFullPath(f.FilePath), Mathf.Max(1, f.LineNumber));
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(f.Detail))
+                            EditorGUILayout.LabelField(f.Detail, EditorStyles.wordWrappedMiniLabel);
+                    }
+                }
+            }
         }
 
         private static readonly HashSet<string> s_LeakAssetExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -474,7 +549,9 @@ namespace GameCore.Security.Editor
             sb.AppendLine("using System.Text;");
             sb.AppendLine("using GameCore.Security;");
             sb.AppendLine("using UnityEngine;");
+            sb.AppendLine("using UnityEngine.Scripting;");
             sb.AppendLine();
+            sb.AppendLine("[Preserve]");
             sb.AppendLine("internal static class GameCoreSecurityKeyVault");
             sb.AppendLine("{");
             sb.AppendLine($"    private static readonly byte[] _keyMask = {{ {FormatByteArray(keyMask)} }};");
@@ -488,6 +565,7 @@ namespace GameCore.Security.Editor
             sb.AppendLine("    {");
             sb.AppendLine("        GameCoreSecurityConfigSO.RegisterCompiledKeyProvider(ReconstructKey);");
             sb.AppendLine("        GameCoreSecurityConfigSO.RegisterCompiledPackageNameProvider(ReconstructPackageName);");
+            sb.AppendLine("        GameCore.GameCoreRoot.RuntimeSaveKeyProvider = ReconstructKey;");
             sb.AppendLine("    }");
             sb.AppendLine("#endif");
             sb.AppendLine();
@@ -496,6 +574,7 @@ namespace GameCore.Security.Editor
             sb.AppendLine("    {");
             sb.AppendLine("        GameCoreSecurityConfigSO.RegisterCompiledKeyProvider(ReconstructKey);");
             sb.AppendLine("        GameCoreSecurityConfigSO.RegisterCompiledPackageNameProvider(ReconstructPackageName);");
+            sb.AppendLine("        GameCore.GameCoreRoot.RuntimeSaveKeyProvider = ReconstructKey;");
             sb.AppendLine("    }");
             sb.AppendLine();
             sb.AppendLine("    private static string ReconstructKey() => Decode(_keyData, _keyMask);");
@@ -630,9 +709,13 @@ namespace GameCore.Security.Editor
             Debug.Log($"[GameCore.Security] Added {added} asset(s) from '{folderPath}' into '{EncryptedGroupName}'.");
         }
 
+        public const string ObfuzSymbolRulesPath = "Assets/Obfuz/GameCoreObfuzSymbolRules.xml";
+
         public static string GenerateObfuzWhitelistXml()
         {
-            var preservedByAssembly = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+            var preservedForLinker = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+            var preservedForObfuzNames = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+            var obfuzTargets = new HashSet<string>(ObfuzBridge.GetAssembliesToObfuscate(), StringComparer.Ordinal);
             var assemblies = AppDomain.CurrentDomain.GetAssemblies();
 
             for (int i = 0; i < assemblies.Length; i++)
@@ -645,7 +728,9 @@ namespace GameCore.Security.Editor
                     asmName.StartsWith("mscorlib", StringComparison.Ordinal) ||
                     asmName.StartsWith("Mono.", StringComparison.Ordinal) ||
                     asmName.StartsWith("netstandard", StringComparison.Ordinal) ||
-                    asmName.Contains("Editor"))
+                    asmName.Contains("Editor") ||
+                    asmName.Contains(".Tests") ||
+                    asmName.StartsWith("nunit", StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 Type[] types;
@@ -658,33 +743,59 @@ namespace GameCore.Security.Editor
                     if (type == null || string.IsNullOrEmpty(type.FullName) || type.FullName.Contains("<"))
                         continue;
 
-                    bool shouldPreserve =
+                    bool isReflectionNameSensitive =
                         typeof(IVersionedData).IsAssignableFrom(type) ||
                         typeof(UIViewBase).IsAssignableFrom(type) ||
+                        typeof(UnityEngine.ResourceManagement.ResourceProviders.ResourceProviderBase).IsAssignableFrom(type) ||
                         type == typeof(UICatalogSO) ||
                         type == typeof(GameCoreSecurityConfigSO) ||
                         type == typeof(EncryptedAssetBundleProvider) ||
+                        type.Name == "ObfuzBootstrap" ||
+                        type.Name == "GeneratedEncryptionVirtualMachine" ||
                         (type.IsDefined(typeof(SerializableAttribute), false) &&
                          (type.Name.EndsWith("SaveData", StringComparison.Ordinal) ||
                           type.Name.EndsWith("Config", StringComparison.Ordinal) ||
                           type.Name.EndsWith("Dto", StringComparison.Ordinal) ||
                           type.Name.EndsWith("Model", StringComparison.Ordinal)));
 
-                    if (!shouldPreserve) continue;
+                    // Preserve constructors & runtime-init hooks under IL2CPP ManagedStrippingLevel.Medium/High,
+                    // while STILL letting Obfuz obfuscate their class/method names (e.g. GameCoreSecurityKeyVault.ReconstructKey)!
+                    bool isDiOrBootstrapLinkerOnly =
+                        type.Name == "GameCoreSecurityKeyVault" ||
+                        (!type.IsAbstract && !type.IsInterface && type.IsClass &&
+                         (asmName.StartsWith("GameCore.", StringComparison.Ordinal) || asmName == "Assembly-CSharp") &&
+                         (type.Name.EndsWith("Controller", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("Engine", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("State", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("StateMachine", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("Repository", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("Presenter", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("Handler", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("Service", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("Migrator", StringComparison.Ordinal) ||
+                          type.Name.EndsWith("Bootstrapper", StringComparison.Ordinal)));
 
-                    if (!preservedByAssembly.TryGetValue(asmName, out var set))
+                    if (isReflectionNameSensitive || isDiOrBootstrapLinkerOnly)
                     {
-                        set = new SortedSet<string>(StringComparer.Ordinal);
-                        preservedByAssembly[asmName] = set;
+                        if (!preservedForLinker.TryGetValue(asmName, out var set))
+                            preservedForLinker[asmName] = set = new SortedSet<string>(StringComparer.Ordinal);
+                        set.Add(type.FullName);
                     }
-                    set.Add(type.FullName);
+
+                    if (isReflectionNameSensitive && obfuzTargets.Contains(asmName))
+                    {
+                        if (!preservedForObfuzNames.TryGetValue(asmName, out var obSet))
+                            preservedForObfuzNames[asmName] = obSet = new SortedSet<string>(StringComparer.Ordinal);
+                        obSet.Add(type.FullName);
+                    }
                 }
             }
 
-            var sb = new StringBuilder(2048);
-            sb.AppendLine("<!-- Auto-generated by GameCore Security (1-Click Obfuz & IL2CPP Whitelist) -->");
+            // 1. Write Unity IL2CPP link.xml (preserves constructors & reflection targets against IL2CPP stripping)
+            var sb = new StringBuilder(4096);
+            sb.AppendLine("<!-- Auto-generated by GameCore Security (1-Click IL2CPP Preservation Whitelist) -->");
             sb.AppendLine("<linker>");
-            foreach (var kv in preservedByAssembly)
+            foreach (var kv in preservedForLinker)
             {
                 sb.AppendLine($"  <assembly fullname=\"{kv.Key}\">");
                 foreach (var typeName in kv.Value)
@@ -692,10 +803,32 @@ namespace GameCore.Security.Editor
                 sb.AppendLine("  </assembly>");
             }
             sb.AppendLine("</linker>");
-
             File.WriteAllText(WhitelistOutputPath, sb.ToString(), new UTF8Encoding(false));
+
+            // 2. Write TRUE Obfuz Symbol-Rename Exclusion XML (so Obfuz NEVER renames Addressables providers / SaveData JSON fields!)
+            if (ObfuzBridge.IsObfuzInstalled && preservedForObfuzNames.Count > 0)
+            {
+                string ruleDir = Path.GetDirectoryName(ObfuzSymbolRulesPath);
+                if (!string.IsNullOrEmpty(ruleDir) && !Directory.Exists(ruleDir))
+                    Directory.CreateDirectory(ruleDir);
+
+                var obSb = new StringBuilder(2048);
+                obSb.AppendLine("<!-- Auto-generated by GameCore Security (Obfuz Symbol-Rename Exclusion Rules) -->");
+                obSb.AppendLine("<obfuz>");
+                foreach (var kv in preservedForObfuzNames)
+                {
+                    obSb.AppendLine($"  <assembly name=\"{kv.Key}\">");
+                    foreach (var typeName in kv.Value)
+                        obSb.AppendLine($"    <type name=\"{typeName}\" obName=\"false\" applyToMembers=\"all\" />");
+                    obSb.AppendLine("  </assembly>");
+                }
+                obSb.AppendLine("</obfuz>");
+                File.WriteAllText(ObfuzSymbolRulesPath, obSb.ToString(), new UTF8Encoding(false));
+                ObfuzBridge.RegisterSymbolRuleFile(ObfuzSymbolRulesPath);
+            }
+
             AssetDatabase.Refresh();
-            Debug.Log($"[GameCore.Security] Generated Obfuz/IL2CPP Whitelist at '{WhitelistOutputPath}' covering {preservedByAssembly.Values.Sum(s => s.Count)} types across {preservedByAssembly.Count} assemblies.");
+            Debug.Log($"[GameCore.Security] Generated IL2CPP Whitelist ('{WhitelistOutputPath}': {preservedForLinker.Values.Sum(s => s.Count)} types) & Obfuz Symbol Rules ('{ObfuzSymbolRulesPath}': {preservedForObfuzNames.Values.Sum(s => s.Count)} name-locked types).");
             return WhitelistOutputPath;
         }
     }

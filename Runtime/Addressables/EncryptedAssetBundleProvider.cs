@@ -18,6 +18,7 @@ namespace GameCore.Security
     /// - Unencrypted bundles (UnityFS): automatically passes through cleanly without breaking Dev builds.
     /// </summary>
     [DisplayName("GameCore Encrypted AssetBundle Provider")]
+    [UnityEngine.Scripting.Preserve]
     public sealed class EncryptedAssetBundleProvider : AssetBundleProvider
     {
         private sealed class EncryptedBundleResource : IAssetBundleResource
@@ -99,6 +100,13 @@ namespace GameCore.Security
                         if (req.result != UnityWebRequest.Result.Success)
                         {
                             EncryptedBundleCache.Invalidate(tempPath);
+                            // On some Android devices, DownloadHandlerFile cannot read jar:file:// APK entries directly;
+                            // transparently fall back to UnityWebRequest.Get + LoadFromMemoryAsync!
+                            if (!string.IsNullOrEmpty(uri) && uri.StartsWith("jar:", StringComparison.OrdinalIgnoreCase))
+                            {
+                                StartInMemoryWebLoad(handle, uri, key);
+                                return;
+                            }
                             _provideHandle.Complete<EncryptedBundleResource>(null, false,
                                 new Exception($"EncryptedAssetBundleProvider failed loading '{uri}': {req.error}"));
                             return;

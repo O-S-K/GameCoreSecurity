@@ -226,9 +226,13 @@ namespace GameCore.Security.Editor
 using Obfuz;
 using Obfuz.EncryptionVM;
 using UnityEngine;
+using UnityEngine.Scripting;
 
+[Preserve]
+[ObfuzIgnore(ObfuzScope.All)]
 internal static class ObfuzBootstrap
 {
+    [Preserve]
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterAssembliesLoaded)]
     private static void SetUpStaticSecretKey()
     {
@@ -243,6 +247,50 @@ internal static class ObfuzBootstrap
 ";
             if (!File.Exists(BootstrapScriptPath) || File.ReadAllText(BootstrapScriptPath) != code)
                 File.WriteAllText(BootstrapScriptPath, code, new UTF8Encoding(false));
+        }
+
+        public static string[] GetSymbolRuleFiles()
+        {
+            var settings = GetSettingsInstance();
+            if (settings == null) return Array.Empty<string>();
+            var symSettings = GetMemberValue(settings, "symbolObfusSettings");
+            if (symSettings == null) return Array.Empty<string>();
+            var arr = GetMemberValue(symSettings, "ruleFiles") as string[];
+            return arr ?? Array.Empty<string>();
+        }
+
+        /// <summary>
+        /// Registers a GameCore Obfuz symbol-rename exclusion XML file inside ObfuzSettings.symbolObfusSettings.ruleFiles
+        /// (preventing Obfuz from renaming Addressables providers, ObfuzBootstrap, KeyVault, or SaveData DTOs!).
+        /// </summary>
+        public static bool RegisterSymbolRuleFile(string ruleFilePath)
+        {
+            var settingsType = FindType("Obfuz.Settings.ObfuzSettings");
+            var settings = GetSettingsInstance();
+            if (settingsType == null || settings == null || string.IsNullOrWhiteSpace(ruleFilePath))
+                return false;
+
+            var symSettings = GetMemberValue(settings, "symbolObfusSettings");
+            if (symSettings == null) return false;
+
+            string normalized = ruleFilePath.Replace('\\', '/');
+            var existing = GetMemberValue(symSettings, "ruleFiles") as string[] ?? Array.Empty<string>();
+            var list = new List<string>(existing.Length + 1);
+            bool found = false;
+            for (int i = 0; i < existing.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(existing[i])) continue;
+                string item = existing[i].Replace('\\', '/');
+                if (string.Equals(item, normalized, StringComparison.OrdinalIgnoreCase))
+                    found = true;
+                list.Add(item);
+            }
+            if (!found) list.Add(normalized);
+
+            SetMemberValue(symSettings, "ruleFiles", list.ToArray());
+            SetMemberValue(symSettings, "detectReflectionCompatibility", true);
+            SaveSettings(settingsType);
+            return true;
         }
 
         /// <summary>

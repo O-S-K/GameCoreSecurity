@@ -1,8 +1,11 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
+using GameCore.Security.Editor;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 
 namespace GameCore.Security.Tests
@@ -202,6 +205,52 @@ namespace GameCore.Security.Tests
             {
                 if (Directory.Exists(tempRoot))
                     Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+
+        [Test]
+        public void SecurityPreBuildAuditor_CatchesObfuzBootstrap_ProviderRename_ReflectionTraps_AndSceneKeyLeaks()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"gc_sec_audit_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                // 1. ObfuzBootstrap without [ObfuzIgnore] -> Blocker Error
+                string badBoot = Path.Combine(tempDir, "ObfuzBootstrap.cs");
+                File.WriteAllText(badBoot, "internal static class ObfuzBootstrap { private static void Init() {} }");
+                var r1 = new SecurityAuditReport();
+                SecurityPreBuildAuditor.AuditObfuzBootstrap(r1, badBoot);
+                Assert.IsTrue(r1.Findings.Any(f => f.Code == "OBFUZ_BOOTSTRAP_NO_IGNORE" && f.Severity == SecurityAuditSeverity.Error));
+
+                // 2. Obfuz symbol rules missing EncryptedAssetBundleProvider -> Blocker Error; KeyVault applyToMembers=all -> Warning
+                string badRules = Path.Combine(tempDir, "rules.xml");
+                File.WriteAllText(badRules, "<obfuz><assembly name=\"Assembly-CSharp\"><type name=\"GameCoreSecurityKeyVault\" obName=\"false\" applyToMembers=\"all\" /></assembly></obfuz>");
+                var r2 = new SecurityAuditReport();
+                SecurityPreBuildAuditor.AuditObfuzSymbolRules(r2, new[] { badRules });
+                Assert.IsTrue(r2.Findings.Any(f => f.Code == "OBFUZ_PROVIDER_RENAMED" && f.Severity == SecurityAuditSeverity.Error));
+                Assert.IsTrue(r2.Findings.Any(f => f.Code == "OBFUZ_KEYVAULT_EXPOSED" && f.Severity == SecurityAuditSeverity.Warning));
+
+                // 3. link.xml missing provider & containing .Tests -> Error + Warning
+                string badLink = Path.Combine(tempDir, "link.xml");
+                File.WriteAllText(badLink, "<linker><assembly fullname=\"My.Tests\" /></linker>");
+                var r3 = new SecurityAuditReport();
+                SecurityPreBuildAuditor.AuditLinkXml(r3, badLink, ManagedStrippingLevel.Medium, bundleEncEnabled: true);
+                Assert.IsTrue(r3.Findings.Any(f => f.Code == "LINK_XML_NO_PROVIDER" && f.Severity == SecurityAuditSeverity.Error));
+                Assert.IsTrue(r3.Findings.Any(f => f.Code == "LINK_XML_HAS_TESTS" && f.Severity == SecurityAuditSeverity.Warning));
+
+                // 4. Reflection string traps + plaintext Scene _encryptionKey
+                File.WriteAllText(Path.Combine(tempDir, "Trap.cs"), "public class Trap { void A() { Invoke(\"Boom\", 1f); } }");
+                File.WriteAllText(Path.Combine(tempDir, "Demo.unity"), "  _encryptionKey: secret-plain-123\n");
+                var r4 = new SecurityAuditReport();
+                SecurityPreBuildAuditor.AuditReflectionTrapsInDirectory(r4, tempDir, obfuzEnabled: true);
+                SecurityPreBuildAuditor.AuditScenePlaintextKeys(r4, tempDir);
+                Assert.IsTrue(r4.Findings.Any(f => f.Code == "REFLECTION_STRING_CALL"));
+                Assert.IsTrue(r4.Findings.Any(f => f.Code == "SCENE_PLAIN_KEY"));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
             }
         }
     }
