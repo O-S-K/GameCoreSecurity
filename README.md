@@ -17,4 +17,4 @@ Standalone, optional Unity 6 UPM security extension for **GameCore Modular Frame
 
 ## Documentation & Skills
 - **AI & Developer Skill**: [SKILL.md](./SKILL.md)
-- **Step-by-Step Handbook (Vietnamese)**: [DOCS_WORKFLOW.md](./DOCS_WORKFLOW.md)
+- **Step-by-Step Handbook**: [English](./DOCS_WORKFLOW.md) · [Tiếng Việt](./DOCS_WORKFLOW.vi.md)
