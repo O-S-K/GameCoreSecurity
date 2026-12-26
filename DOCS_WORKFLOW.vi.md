@@ -62,7 +62,7 @@ Mở menu Unity: **`GameCore -> Security -> Setup & Build Wizard (1-Click)`**
 
 ## 3. Quy tắc sống còn khi làm Update (v1.0 → v1.1)
 
-1. **KHÔNG bấm `Regenerate Bundle Key`** nếu game dùng Remote CDN Hotfix cùng phiên bản; và **TUYỆT ĐỐI KHÔNG đổi `Save Encryption Key`** (trong `StorageService`) sau khi đã lên Store — đổi là người chơi cũ mất sạch file save!
+1. **KHÔNG bấm `Regenerate Bundle Key`** nếu game dùng Remote CDN Hotfix cùng phiên bản (khóa save được lưu riêng trong `GameCoreSecurityKeyVault.cs` nên không bị đổi theo; hãy giữ file này trong version control); và **TUYỆT ĐỐI KHÔNG đổi `Save Encryption Key`** (trong `StorageService`) sau khi đã lên Store — đổi là người chơi cũ mất sạch file save!
 2. **Thêm tài nguyên mới ở v1.1?** Chọn thư mục mới → bấm **`Add Selected Folder -> 'Encrypted_GameAssets'`**.
 3. **Luôn giữ thư mục `ReleaseSymbols/`** (cất lên Google Drive/NAS nội bộ của team, không đẩy lên git public) để giải mã stacktrace `$m.$KC()` khi có crash ngoài thực tế.
 4. **Luôn test 1 bản Release Staging** (cài đè v1.1 lên v1.0 trên điện thoại thật) trước khi bấm Publish lên Store để chắc chắn file Save cũ load ngon và không có class JSON nào bị Obfuz đổi nhầm tên.

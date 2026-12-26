@@ -56,7 +56,7 @@ namespace GameCore.Security
                 }
             }
 
-            public void StartCachedWebOrJarLoad(ProvideHandle handle, string uri, string versionHash, string key)
+            public void StartCachedWebOrJarLoad(ProvideHandle handle, string uri, string versionHash, string bundleName, string key)
             {
                 _provideHandle = handle;
                 _key = key;
@@ -67,14 +67,14 @@ namespace GameCore.Security
                 return;
 #else
                 // 1. Check encrypted disk cache first (zero network traffic, zero RAM spike!)
-                if (EncryptedBundleCache.TryGetCachedFile(uri, out string cachedPath, versionHash))
+                if (EncryptedBundleCache.TryGetCachedFile(uri, out string cachedPath, versionHash, bundleName: bundleName))
                 {
                     StartLocalStream(handle, cachedPath, key, cachePathToInvalidateOnError: cachedPath);
                     return;
                 }
 
                 // 2. Stream download directly to a temporary encrypted file on disk (0 managed byte[] allocation!)
-                string cacheDir = EncryptedBundleCache.GetCacheDirectory();
+                string cacheDir = Path.GetDirectoryName(cachedPath);
                 try
                 {
                     if (!Directory.Exists(cacheDir))
@@ -115,7 +115,7 @@ namespace GameCore.Security
                         if (!EncryptedBundleCache.CommitTempFile(tempPath, cachedPath))
                         {
                             // Fallback if atomic move failed (e.g. concurrent loader already committed cachePath)
-                            if (!EncryptedBundleCache.TryGetCachedFile(uri, out cachedPath, versionHash))
+                            if (!EncryptedBundleCache.TryGetCachedFile(uri, out cachedPath, versionHash, bundleName: bundleName))
                             {
                                 StartInMemoryWebLoad(handle, uri, key);
                                 return;
@@ -218,13 +218,10 @@ namespace GameCore.Security
             }
             else
             {
-                string versionHash = null;
-                if (providerInterface.Location.Data is AssetBundleRequestOptions opts && !string.IsNullOrEmpty(opts.Hash))
-                    versionHash = opts.Hash;
-                else
-                    versionHash = Application.version;
+                var opts = providerInterface.Location.Data as AssetBundleRequestOptions;
+                string versionHash = !string.IsNullOrEmpty(opts?.Hash) ? opts.Hash : Application.version;
 
-                resource.StartCachedWebOrJarLoad(providerInterface, path, versionHash, masterKey);
+                resource.StartCachedWebOrJarLoad(providerInterface, path, versionHash, opts?.BundleName, masterKey);
             }
         }
 

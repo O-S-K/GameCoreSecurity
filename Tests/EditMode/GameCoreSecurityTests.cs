@@ -13,6 +13,17 @@ namespace GameCore.Security.Tests
     public sealed class GameCoreSecurityTests
     {
         [Test]
+        public void ReadSaveKey_PrefersTheSaveKey_FallsBackToTheOldSharedKey_AndRejectsABrokenVault()
+        {
+            const string oldVault = "byte[] _keyMask = { 0x01, 0x02 }; byte[] _keyData = { 0x40, 0x40 };"; // "AB"
+            const string newVault = oldVault + " byte[] _saveMask = { 0x00, 0x00 }; byte[] _saveData = { 0x43, 0x44 };"; // "CD"
+
+            Assert.AreEqual("AB", GameCoreSecurityWindow.ReadSaveKey(oldVault));
+            Assert.AreEqual("CD", GameCoreSecurityWindow.ReadSaveKey(newVault));
+            Assert.Throws<InvalidOperationException>(() => GameCoreSecurityWindow.ReadSaveKey("// merge conflict"));
+        }
+
+        [Test]
         public void ProtectedTypes_ArithmeticAndTamperDetection_WorkCleanly()
         {
             ProtectedInt gold = 500;
@@ -196,6 +207,26 @@ namespace GameCore.Security.Tests
                     Assert.AreEqual(plain.Length, dec.Read(buf, 0, buf.Length));
                     Assert.AreEqual(plain, buf);
                 }
+
+                // A new version of the same bundle replaces the old one; other bundles stay.
+                string Commit(string versionUri, string bundle)
+                {
+                    string path = EncryptedBundleCache.GetCacheFilePath(versionUri, null, tempRoot, bundle);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    File.WriteAllBytes(path + ".tmp", encrypted);
+                    Assert.IsTrue(EncryptedBundleCache.CommitTempFile(path + ".tmp", path));
+                    return path;
+                }
+                string heroesV1 = Commit("https://cdn/heroes_v1.bundle", "heroes");
+                string maps = Commit("https://cdn/maps_v1.bundle", "maps");
+                string heroesV2 = Commit("https://cdn/heroes_v2.bundle", "heroes");
+                Assert.IsFalse(File.Exists(heroesV1));
+                Assert.IsTrue(File.Exists(heroesV2) && File.Exists(maps));
+
+                // A file cached before bundles had their own folder is moved, not downloaded again.
+                Assert.IsTrue(EncryptedBundleCache.TryGetCachedFile(uri, out string moved, hash, tempRoot, "encrypted_assets"));
+                Assert.IsFalse(File.Exists(cachePath));
+                CollectionAssert.AreEqual(encrypted, File.ReadAllBytes(moved));
 
                 // Clear cache
                 EncryptedBundleCache.ClearCache(tempRoot);

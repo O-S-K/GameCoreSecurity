@@ -24,16 +24,29 @@ namespace GameCore.Security
             return Path.Combine(root, CacheFolderName);
         }
 
-        public static string GetCacheFilePath(string uri, string versionHash = null, string customRoot = null)
+        /// <summary>
+        /// <paramref name="bundleName"/> is the name a bundle keeps across versions. Each name gets its own folder, so
+        /// <see cref="CommitTempFile"/> can delete the versions it replaces.
+        /// </summary>
+        public static string GetCacheFilePath(string uri, string versionHash = null, string customRoot = null, string bundleName = null)
         {
             string cacheKey = string.IsNullOrEmpty(versionHash) ? uri : $"{uri}|{versionHash}";
             string hashHex = ComputeSha256Hex(cacheKey);
-            return Path.Combine(GetCacheDirectory(customRoot), $"{hashHex}.gcsb");
+            string dir = GetCacheDirectory(customRoot);
+            if (!string.IsNullOrEmpty(bundleName))
+                dir = Path.Combine(dir, ComputeSha256Hex(bundleName).Substring(0, 32));
+            return Path.Combine(dir, $"{hashHex}.gcsb");
         }
 
-        public static bool TryGetCachedFile(string uri, out string cachePath, string versionHash = null, string customRoot = null)
+        public static bool TryGetCachedFile(string uri, out string cachePath, string versionHash = null, string customRoot = null, string bundleName = null)
         {
-            cachePath = GetCacheFilePath(uri, versionHash, customRoot);
+            cachePath = GetCacheFilePath(uri, versionHash, customRoot, bundleName);
+            if (!string.IsNullOrEmpty(bundleName) && !File.Exists(cachePath))
+            {
+                // Downloaded before each bundle had its own folder: move it instead of downloading it again.
+                string oldPath = GetCacheFilePath(uri, versionHash, customRoot);
+                if (File.Exists(oldPath)) CommitTempFile(oldPath, cachePath);
+            }
             if (!File.Exists(cachePath))
                 return false;
 
@@ -63,12 +76,25 @@ namespace GameCore.Security
                     File.Delete(finalCachePath);
 
                 File.Move(tempPath, finalCachePath);
+                DeleteOldVersions(finalCachePath);
                 return true;
             }
             catch
             {
                 TryDeleteFile(tempPath);
                 return false;
+            }
+        }
+
+        private static void DeleteOldVersions(string currentPath)
+        {
+            string dir = Path.GetDirectoryName(currentPath);
+            if (string.IsNullOrEmpty(dir) || Path.GetFileName(dir) == CacheFolderName) return; // files directly in the root belong to different bundles
+
+            foreach (string file in Directory.GetFiles(dir, "*.gcsb"))
+            {
+                if (Path.GetFileName(file) != Path.GetFileName(currentPath))
+                    TryDeleteFile(file); // a version that is still loaded can be locked; the next commit removes it
             }
         }
 

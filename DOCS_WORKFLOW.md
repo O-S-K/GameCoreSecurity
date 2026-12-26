@@ -62,7 +62,7 @@ Open the Unity menu: **`GameCore -> Security -> Setup & Build Wizard (1-Click)`*
 
 ## 3. Critical rules when shipping an update (v1.0 → v1.1)
 
-1. **Do NOT click `Regenerate Bundle Key`** if the game uses Remote CDN Hotfixes within the same version; and **NEVER change the `Save Encryption Key`** (in `StorageService`) after releasing to the store — existing players would lose all their save files!
+1. **Do NOT click `Regenerate Bundle Key`** if the game uses Remote CDN Hotfixes within the same version; (the save key is stored separately in `GameCoreSecurityKeyVault.cs` and survives it; keep that file in version control); and **NEVER change the `Save Encryption Key`** (in `StorageService`) after releasing to the store — existing players would lose all their save files!
 2. **Adding new assets in v1.1?** Select the new folder → click **`Add Selected Folder -> 'Encrypted_GameAssets'`**.
 3. **Always keep the `ReleaseSymbols/` folder** (store it on your team's Google Drive/internal NAS; do not push it to a public git repository) so you can decode `$m.$KC()` stack traces when crashes happen in the wild.
 4. **Always test a Release Staging build** (install v1.1 over v1.0 on a real phone) before you click Publish on the store, to make sure old save files load correctly and no JSON class was renamed by Obfuz by mistake.
